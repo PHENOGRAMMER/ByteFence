@@ -168,6 +168,20 @@ func TestInternalInitRootfsIntegration(t *testing.T) {
 	sourceCode := []byte(
 		"import errno\n" +
 			"import socket\n" +
+			"import os\n" +
+			"fds = []\n" +
+			"for entry in os.listdir('/proc/self/fd'):\n" +
+			"    if entry.isdigit():\n" +
+			"        fd = int(entry)\n" +
+			"        try:\n" +
+			"            os.fstat(fd)\n" +
+			"        except OSError as exc:\n" +
+			"            if exc.errno != errno.EBADF:\n" +
+			"                raise\n" +
+			"        else:\n" +
+			"            fds.append(fd)\n" +
+			"assert sorted(fds) == [0, 1, 2], f'unexpected open descriptors: {fds}'\n" +
+			"print('BYTEFENCE_USER_FD_SANITIZATION_OK', flush=True)\n" +
 			"print('BYTEFENCE_USER_CODE_OK', flush=True)\n" +
 			"try:\n" +
 			"    socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
@@ -189,8 +203,7 @@ func TestInternalInitRootfsIntegration(t *testing.T) {
 		t.Fatalf("build internal-init namespace command: %v", err)
 	}
 
-	// Capture only trusted bootstrap diagnostics.
-	// This test does not execute submitted Python code.
+	// Capture trusted bootstrap diagnostics and integration-test output.
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 
@@ -270,6 +283,8 @@ func TestInternalInitRootfsIntegration(t *testing.T) {
 	for _, marker := range []string{
 		"BYTEFENCE_SECCOMP_INSTALL_OK",
 		"BYTEFENCE_SECCOMP_ENFORCEMENT_OK",
+		"BYTEFENCE_BOOTSTRAP_FDS_CLOSED",
+		"BYTEFENCE_USER_FD_SANITIZATION_OK",
 		"BYTEFENCE_USER_SOURCE_STARTED",
 		"BYTEFENCE_USER_CODE_OK",
 		"BYTEFENCE_USER_SOCKET_DENIED_OK",

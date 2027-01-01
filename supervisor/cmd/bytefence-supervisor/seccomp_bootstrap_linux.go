@@ -730,6 +730,57 @@ os.close(5)
 
 
 # ---------------------------------------------------------
+# Remove every non-standard descriptor before user execution.
+# Linux amd64 __NR_close_range is 436.
+# ---------------------------------------------------------
+
+SYS_close_range = 436
+ctypes.set_errno(0)
+libc.syscall.restype = ctypes.c_long
+
+close_result = libc.syscall(
+    ctypes.c_long(SYS_close_range),
+    ctypes.c_ulong(3),
+    ctypes.c_ulong(0xFFFFFFFF),
+    ctypes.c_ulong(0),
+)
+
+close_error = ctypes.get_errno()
+
+if close_result != 0:
+    raise OSError(close_error, "close_range failed")
+
+# Verify standard streams remain available.
+for fd in (0, 1, 2):
+    os.fstat(fd)
+
+# Verify there are no other open descriptors.
+unexpected_fds = []
+
+for entry in os.listdir("/proc/self/fd"):
+    if not entry.isdigit():
+        continue
+
+    fd = int(entry)
+
+    try:
+        os.fstat(fd)
+    except OSError as exc:
+        if exc.errno != errno.EBADF:
+            raise
+    else:
+        if fd > 2:
+            unexpected_fds.append(fd)
+
+if unexpected_fds:
+    raise RuntimeError(
+        "unexpected descriptors remain open: " + repr(unexpected_fds)
+    )
+
+print("BYTEFENCE_BOOTSTRAP_FDS_CLOSED", flush=True)
+
+
+# ---------------------------------------------------------
 # Only now compile and execute submitted Python source.
 # ---------------------------------------------------------
 

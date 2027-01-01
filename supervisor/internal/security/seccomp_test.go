@@ -48,6 +48,7 @@ func TestPythonPolicyContainsExpectedRuntimeSyscalls(t *testing.T) {
 		"futex",
 		"getrandom",
 		"exit_group",
+		"close_range",
 	}
 
 	allowed := make(map[string]bool)
