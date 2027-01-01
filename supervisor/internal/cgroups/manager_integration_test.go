@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -248,9 +250,286 @@ func TestCgroupIntegration(t *testing.T) {
 
 	t.Log("Cgroup directory removed successfully")
 	t.Log("REAL CGROUP INTEGRATION TEST: PASSED")
+	t.Run("pids.max rejects excess processes", func(t *testing.T) {
+		testPidsLimitEnforcement(t, manager)
+	})
+	t.Run("cpu.max throttles CPU-bound process", func(t *testing.T) {
+		testCPUQuotaEnforcement(t, manager)
+	})
 }
 
 // strconvPID converts a process ID to its decimal representation.
 func strconvPID(pid int) string {
 	return fmt.Sprintf("%d", pid)
+}
+
+func testPidsLimitEnforcement(
+	t *testing.T,
+	manager *Manager,
+) {
+	t.Helper()
+
+	const pidLimit = 32
+
+	group, err := manager.Create(Limits{
+		CPUQuotaMicros:  100000,
+		CPUPeriodMicros: 100000,
+		MemoryBytes:     256 * 1024 * 1024,
+		MemorySwapBytes: 0,
+		PidsMax:         pidLimit,
+	})
+	if err != nil {
+		t.Fatalf("create PID-limit cgroup: %v", err)
+	}
+
+	var commands []*exec.Cmd
+
+	defer func() {
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			10*time.Second,
+		)
+		defer cancel()
+
+		if !group.IsRemoved() {
+			if err := group.Destroy(ctx, 10*time.Millisecond); err != nil {
+				t.Errorf("destroy PID-limit cgroup: %v", err)
+			}
+		}
+
+		for _, cmd := range commands {
+			if err := cmd.Wait(); err != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) {
+					t.Errorf("reap helper process: %v", err)
+				}
+			}
+		}
+	}()
+
+	limitData, err := os.ReadFile(
+		filepath.Join(group.path, "pids.max"),
+	)
+	if err != nil {
+		t.Fatalf("read pids.max: %v", err)
+	}
+
+	if strings.TrimSpace(string(limitData)) != "32" {
+		t.Fatalf("pids.max = %q, want 32", limitData)
+	}
+
+	// Start 32 trusted processes atomically inside the target cgroup.
+	for i := 0; i < pidLimit; i++ {
+		cmd := exec.Command("/bin/sleep", "30")
+
+		if err := group.Start(cmd); err != nil {
+			t.Fatalf(
+				"start process %d before reaching PID limit: %v",
+				i+1,
+				err,
+			)
+		}
+
+		commands = append(commands, cmd)
+	}
+
+	currentData, err := os.ReadFile(
+		filepath.Join(group.path, "pids.current"),
+	)
+	if err != nil {
+		t.Fatalf("read pids.current: %v", err)
+	}
+
+	current, err := strconv.Atoi(strings.TrimSpace(string(currentData)))
+	if err != nil {
+		t.Fatalf("parse pids.current: %v", err)
+	}
+
+	if current != pidLimit {
+		t.Fatalf("pids.current = %d, want %d", current, pidLimit)
+	}
+
+	t.Logf("Reached pids.max: %d/%d", current, pidLimit)
+
+	// The 33rd process must be rejected by the kernel.
+	excess := exec.Command("/bin/sleep", "30")
+
+	err = group.Start(excess)
+
+	if err == nil {
+		commands = append(commands, excess)
+		t.Fatal("kernel allowed a process beyond pids.max")
+	}
+
+	if !errors.Is(err, syscall.EAGAIN) {
+		t.Fatalf(
+			"excess process error = %v, want EAGAIN",
+			err,
+		)
+	}
+
+	// Verify the kernel's pids.events counter recorded the rejection.
+	eventData, err := os.ReadFile(
+		filepath.Join(group.path, "pids.events"),
+	)
+	if err != nil {
+		t.Fatalf("read pids.events: %v", err)
+	}
+
+	var (
+		maxEvents uint64
+		found     bool
+	)
+
+	for _, line := range strings.Split(string(eventData), "\n") {
+		fields := strings.Fields(line)
+
+		if len(fields) != 2 || fields[0] != "max" {
+			continue
+		}
+
+		maxEvents, err = strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			t.Fatalf("parse pids.events: %v", err)
+		}
+
+		found = true
+		break
+	}
+
+	if !found || maxEvents == 0 {
+		t.Fatalf("pids.events did not record the rejection: %q", eventData)
+	}
+
+	t.Logf("pids.events max = %d", maxEvents)
+	t.Log("REAL PID LIMIT ENFORCEMENT: PASSED")
+}
+
+func testCPUQuotaEnforcement(
+	t *testing.T,
+	manager *Manager,
+) {
+	t.Helper()
+
+	const (
+		cpuQuota  int64 = 10000
+		cpuPeriod int64 = 100000
+	)
+
+	group, err := manager.Create(Limits{
+		CPUQuotaMicros:  cpuQuota,
+		CPUPeriodMicros: cpuPeriod,
+		MemoryBytes:     256 * 1024 * 1024,
+		MemorySwapBytes: 0,
+		PidsMax:         8,
+	})
+	if err != nil {
+		t.Fatalf("create CPU-limit cgroup: %v", err)
+	}
+
+	defer func() {
+		if !group.IsRemoved() {
+			ctx, cancel := context.WithTimeout(
+				context.Background(),
+				10*time.Second,
+			)
+			defer cancel()
+
+			if err := group.Destroy(ctx, 10*time.Millisecond); err != nil {
+				t.Errorf("destroy CPU-limit cgroup: %v", err)
+			}
+		}
+	}()
+
+	cpuMax, err := os.ReadFile(filepath.Join(group.path, "cpu.max"))
+	if err != nil {
+		t.Fatalf("read cpu.max: %v", err)
+	}
+
+	if strings.TrimSpace(string(cpuMax)) != "10000 100000" {
+		t.Fatalf("cpu.max = %q, want 10000 100000", cpuMax)
+	}
+
+	// This trusted host-side workload deliberately consumes CPU.
+	// It is not subject to the untrusted Python seccomp policy.
+	script := `
+import time
+
+deadline = time.monotonic() + 2.0
+value = 1
+
+while time.monotonic() < deadline:
+    value = (value * 33 + 17) % 1000000007
+
+print(value)
+`
+
+	cmd := exec.Command(
+		"/usr/bin/python3.14",
+		"-c",
+		script,
+	)
+
+	if err := group.Start(cmd); err != nil {
+		t.Fatalf("start CPU-bound process: %v", err)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("CPU-bound process failed: %v", err)
+	}
+
+	// Read kernel statistics before the cgroup is destroyed.
+	statData, err := os.ReadFile(filepath.Join(group.path, "cpu.stat"))
+	if err != nil {
+		t.Fatalf("read cpu.stat: %v", err)
+	}
+
+	stats := make(map[string]uint64)
+
+	for _, line := range strings.Split(string(statData), "\n") {
+		fields := strings.Fields(line)
+
+		if len(fields) != 2 {
+			continue
+		}
+
+		value, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			t.Fatalf("parse cpu.stat entry %q: %v", line, err)
+		}
+
+		stats[fields[0]] = value
+	}
+
+	periods, periodsOK := stats["nr_periods"]
+	throttled, throttledOK := stats["nr_throttled"]
+	throttledUsec, usecOK := stats["throttled_usec"]
+
+	if !periodsOK || !throttledOK || !usecOK {
+		t.Fatalf("cpu.stat missing expected counters: %s", statData)
+	}
+
+	if periods == 0 {
+		t.Fatal("kernel recorded no CPU quota periods")
+	}
+
+	if throttled == 0 {
+		t.Fatalf(
+			"CPU quota did not throttle execution: cpu.stat=%s",
+			statData,
+		)
+	}
+
+	if throttledUsec == 0 {
+		t.Fatalf(
+			"throttled_usec = 0 despite throttled periods: %s",
+			statData,
+		)
+	}
+
+	t.Logf("CPU periods: %d", periods)
+	t.Logf("Throttled periods: %d", throttled)
+	t.Logf("Total throttled time: %d microseconds", throttledUsec)
+
+	t.Log("REAL CPU QUOTA ENFORCEMENT: PASSED")
 }

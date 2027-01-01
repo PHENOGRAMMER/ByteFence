@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/phenogrammer/bytefence/supervisor/internal/mounts"
 )
 
 const (
@@ -185,6 +187,36 @@ func TestRuntimeMountsIntegrationHelper(t *testing.T) {
 		t.Fatalf("PivotRoot(): %v", err)
 	}
 
+	// Finish trusted OverlayFS writes before making the root read-only.
+	status, err := os.OpenFile("/var/lib/dpkg/status", os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatalf("open dpkg status before root remount: %v", err)
+	}
+	if _, err := status.WriteString("\n" + runtimeCopyUpMarker); err != nil {
+		_ = status.Close()
+		t.Fatalf("write dpkg status before root remount: %v", err)
+	}
+	if err := status.Close(); err != nil {
+		t.Fatalf("close dpkg status before root remount: %v", err)
+	}
+	if err := os.WriteFile("/bytefence-runtime-root-marker", []byte(runtimeRootMarker), 0644); err != nil {
+		t.Fatalf("create root marker before root remount: %v", err)
+	}
+
+	if err := mounts.MakeRootReadOnly(); err != nil {
+		t.Fatalf("MakeRootReadOnly(): %v", err)
+	}
+
+	// PID 1 has namespace-root privileges, so EROFS confirms that the
+	// mount itself is read-only rather than merely permission-denied.
+	readOnlyProbe := "/bytefence-root-readonly-probe"
+	if err := os.WriteFile(readOnlyProbe, []byte("must-not-exist"), 0600); !errors.Is(err, syscall.EROFS) {
+		t.Fatalf("write to read-only root error = %v, want EROFS", err)
+	}
+	if _, err := os.Lstat(readOnlyProbe); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only root probe unexpectedly exists: %v", err)
+	}
+
 	rootInfo, err := os.Stat("/")
 	if err != nil {
 		t.Fatalf("stat sandbox root: %v", err)
@@ -220,14 +252,14 @@ func TestRuntimeMountsIntegrationHelper(t *testing.T) {
 	assertFilesystemType(t, "/run", tmpfsFilesystemMagic)
 	assertFilesystemType(t, "/dev/shm", tmpfsFilesystemMagic)
 
-	assertMountOptions(t, "/", []string{"nosuid", "nodev"}, []string{"noexec"})
+	assertMountOptions(t, "/", []string{"ro", "nosuid", "nodev"}, []string{"rw", "noexec"})
 	assertMountOptions(t, "/proc", []string{"ro", "nosuid", "nodev", "noexec"}, nil)
 	assertMountOptions(t, "/dev", []string{"nosuid", "noexec"}, []string{"nodev"})
 	for _, device := range []string{"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"} {
 		assertMountOptions(t, device, []string{"nosuid", "noexec"}, []string{"nodev"})
 	}
 	for _, path := range []string{"/tmp", "/work", "/run", "/dev/shm"} {
-		assertMountOptions(t, path, []string{"nosuid", "nodev", "noexec"}, nil)
+		assertMountOptions(t, path, []string{"rw", "nosuid", "nodev", "noexec"}, nil)
 	}
 
 	assertDirectoryMetadata(t, "/dev", 0755, 0, 0)
@@ -320,20 +352,6 @@ print("UNPRIVILEGED RUNTIME TEST: PASSED")
 	}
 	t.Logf("unprivileged Python output:\n%s", pythonOutput)
 
-	status, err := os.OpenFile("/var/lib/dpkg/status", os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatalf("open dpkg status after PivotRoot: %v", err)
-	}
-	if _, err := status.WriteString("\n" + runtimeCopyUpMarker); err != nil {
-		_ = status.Close()
-		t.Fatalf("write dpkg status: %v", err)
-	}
-	if err := status.Close(); err != nil {
-		t.Fatalf("close dpkg status: %v", err)
-	}
-	if err := os.WriteFile("/bytefence-runtime-root-marker", []byte(runtimeRootMarker), 0644); err != nil {
-		t.Fatalf("create runtime root marker: %v", err)
-	}
 }
 
 func assertFilesystemType(t *testing.T, path string, expected uint64) {

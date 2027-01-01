@@ -131,3 +131,108 @@ func VerifyPrivateMountInfo(reader io.Reader) error {
 
 	return nil
 }
+
+// MakeRootReadOnly remounts only the current root mount as read-only.
+//
+// This uses a bind remount so the read-only flag applies to this mount,
+// not to the underlying filesystem superblock. It is deliberately
+// non-recursive: separately mounted filesystems such as /work and /tmp
+// retain their own mount flags.
+//
+// Call only after entering the execution's dedicated mount namespace,
+// pivoting into its root, and completing all required root filesystem setup.
+func MakeRootReadOnly() error {
+	flags := uintptr(
+		syscall.MS_BIND |
+			syscall.MS_REMOUNT |
+			syscall.MS_RDONLY |
+			syscall.MS_NOSUID |
+			syscall.MS_NODEV,
+	)
+
+	if err := syscall.Mount("", "/", "", flags, ""); err != nil {
+		return fmt.Errorf("remount execution root read-only: %w", err)
+	}
+
+	if err := VerifyRootReadOnly(); err != nil {
+		return fmt.Errorf("verify read-only execution root: %w", err)
+	}
+
+	return nil
+}
+
+// VerifyRootReadOnly checks that the current root mount is read-only
+// and retains its nosuid and nodev restrictions.
+func VerifyRootReadOnly() error {
+	file, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return fmt.Errorf("open mountinfo: %w", err)
+	}
+	defer file.Close()
+
+	return VerifyRootReadOnlyMountInfo(file)
+}
+
+// VerifyRootReadOnlyMountInfo verifies the per-mount options of the
+// filesystem mounted at /. It intentionally reads the mount options
+// before the " - " separator, not the filesystem superblock options.
+func VerifyRootReadOnlyMountInfo(reader io.Reader) error {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+
+	foundRoot := false
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+
+		sections := strings.SplitN(line, " - ", 2)
+		if len(sections) != 2 {
+			return errors.New("mountinfo entry has no separator")
+		}
+
+		fields := strings.Fields(sections[0])
+		if len(fields) < 6 {
+			return errors.New("mountinfo entry has incomplete fields")
+		}
+
+		if fields[4] != "/" {
+			continue
+		}
+
+		if foundRoot {
+			return errors.New("mountinfo contains multiple root mount entries")
+		}
+		foundRoot = true
+
+		options := make(map[string]bool)
+		for _, option := range strings.Split(fields[5], ",") {
+			options[option] = true
+		}
+
+		for _, required := range []string{"ro", "nosuid", "nodev"} {
+			if !options[required] {
+				return fmt.Errorf(
+					"root mount is missing required option %q",
+					required,
+				)
+			}
+		}
+
+		if options["rw"] {
+			return errors.New("root mount unexpectedly has the rw option")
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read mountinfo: %w", err)
+	}
+
+	if !foundRoot {
+		return errors.New("mountinfo contains no root mount entry")
+	}
+
+	return nil
+}

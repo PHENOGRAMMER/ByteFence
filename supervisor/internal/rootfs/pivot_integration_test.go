@@ -287,6 +287,15 @@ func TestPivotRootIntegrationHelper(t *testing.T) {
 		t.Fatalf("Mount(): %v", err)
 	}
 
+	// Create this through the mounted OverlayFS so Mount can enforce that
+	// every workspace starts empty. It is still stored in the upper layer.
+	if err := os.Symlink(
+		hostMarker,
+		filepath.Join(execution.RootDir(), "bytefence-host-marker-link"),
+	); err != nil {
+		t.Fatalf("create host-marker symlink: %v", err)
+	}
+
 	if err := execution.PivotRoot(); err != nil {
 		t.Fatalf("PivotRoot(): %v", err)
 	}
@@ -349,6 +358,42 @@ func TestPivotRootIntegrationHelper(t *testing.T) {
 			err,
 		)
 	}
+
+	// The symlink itself should exist in the sandbox filesystem.
+	linkPath := "/bytefence-host-marker-link"
+
+	linkInfo, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatalf("inspect host-marker symlink: %v", err)
+	}
+
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("expected host-marker path to be a symbolic link")
+	}
+
+	linkTarget, err := os.Readlink(linkPath)
+	if err != nil {
+		t.Fatalf("read host-marker symlink: %v", err)
+	}
+
+	if linkTarget != hostMarker {
+		t.Fatalf(
+			"symlink target = %q, want %q",
+			linkTarget,
+			hostMarker,
+		)
+	}
+
+	// Following the absolute symlink must resolve inside the new root,
+	// not through the detached host root.
+	if _, err := os.Stat(linkPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(
+			"host-only file is accessible through symlink after pivot_root: %v",
+			err,
+		)
+	}
+
+	t.Log("pre-existing absolute symlink cannot escape the sandbox root")
 
 	// Test a write to an existing lower-layer file after pivot_root.
 	dpkgStatus := "/var/lib/dpkg/status"

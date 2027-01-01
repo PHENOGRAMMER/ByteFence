@@ -99,6 +99,13 @@ func runInternalInit(cfg internalInitConfig) error {
 		return fmt.Errorf("verify isolated execution root: %w", err)
 	}
 
+	// The trusted bootstrap has finished all rootfs setup. Prevent submitted
+	// code from writing to the host-backed OverlayFS upper layer. Runtime
+	// tmpfs mounts such as /work and /tmp remain independently writable.
+	if err := mounts.MakeRootReadOnly(); err != nil {
+		return fmt.Errorf("make isolated execution root read-only: %w", err)
+	}
+
 	if cfg.executeSource {
 		source := os.NewFile(3, "bytefence-source")
 

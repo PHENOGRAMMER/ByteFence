@@ -93,3 +93,58 @@ func TestRejectMixedPropagation(t *testing.T) {
 		t.Fatal("Expected mixed mount propagation to be rejected")
 	}
 }
+
+func TestVerifyRootReadOnlyMountInfo(t *testing.T) {
+	input := `36 25 0:32 / / ro,nosuid,nodev,relatime - overlay overlay rw
+37 36 0:34 / /work rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw,size=67108864
+38 36 0:35 / /tmp rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw,size=33554432
+`
+
+	if err := VerifyRootReadOnlyMountInfo(strings.NewReader(input)); err != nil {
+		t.Fatalf("expected read-only root mount to pass: %v", err)
+	}
+}
+
+func TestRejectWritableRootMount(t *testing.T) {
+	input := `36 25 0:32 / / rw,nosuid,nodev,relatime - overlay overlay rw
+`
+
+	if err := VerifyRootReadOnlyMountInfo(strings.NewReader(input)); err == nil {
+		t.Fatal("expected writable root mount to be rejected")
+	}
+}
+
+func TestRejectRootMountMissingSecurityFlags(t *testing.T) {
+	tests := []struct {
+		name    string
+		options string
+	}{
+		{
+			name:    "missing nosuid",
+			options: "ro,nodev,relatime",
+		},
+		{
+			name:    "missing nodev",
+			options: "ro,nosuid,relatime",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := "36 25 0:32 / / " + tt.options + " - overlay overlay rw\n"
+
+			if err := VerifyRootReadOnlyMountInfo(strings.NewReader(input)); err == nil {
+				t.Fatal("expected root mount missing a security flag to be rejected")
+			}
+		})
+	}
+}
+
+func TestRejectMissingRootMount(t *testing.T) {
+	input := `37 36 0:34 / /work rw,nosuid,nodev,noexec - tmpfs tmpfs rw
+`
+
+	if err := VerifyRootReadOnlyMountInfo(strings.NewReader(input)); err == nil {
+		t.Fatal("expected missing root mount to be rejected")
+	}
+}
