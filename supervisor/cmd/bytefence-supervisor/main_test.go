@@ -144,3 +144,38 @@ func TestExecuteSourceRequiresInternalInit(t *testing.T) {
 		t.Fatalf("unexpected error: %s", stderr.String())
 	}
 }
+
+func TestExecutionBackendDisabledByDefault(t *testing.T) {
+	t.Setenv("BYTEFENCE_ENABLE_EXECUTION", "")
+
+	executor, err := executionBackendFromEnvironment()
+	if err != nil {
+		t.Fatalf("unexpected initialization error: %v", err)
+	}
+
+	if executor != nil {
+		t.Fatal("execution backend must be nil when execution is disabled")
+	}
+}
+
+func TestExecutionBackendRejectsInvalidSwitch(t *testing.T) {
+	t.Setenv("BYTEFENCE_ENABLE_EXECUTION", "true")
+
+	_, err := executionBackendFromEnvironment()
+	if err == nil {
+		t.Fatal("expected invalid execution switch to be rejected")
+	}
+}
+
+func TestExecutionBackendRequiresConfiguration(t *testing.T) {
+	t.Setenv("BYTEFENCE_ENABLE_EXECUTION", "1")
+
+	t.Setenv("BYTEFENCE_CGROUP_ROOT", "")
+	t.Setenv("BYTEFENCE_ROOTFS_LOWER", "")
+	t.Setenv("BYTEFENCE_ROOTFS_EXECUTIONS", "")
+
+	_, err := executionBackendFromEnvironment()
+	if err == nil {
+		t.Fatal("expected incomplete execution configuration to be rejected")
+	}
+}

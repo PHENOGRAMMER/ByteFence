@@ -259,12 +259,97 @@ func readTokens(
 	return result, nil
 }
 
+// parseMemoryEvents parses Linux cgroup v2 memory.events counters.
+func parseMemoryEvents(data []byte) (MemoryEvents, error) {
+	var result MemoryEvents
+
+	seen := make(map[string]bool)
+
+	for lineNumber, line := range strings.Split(
+		strings.TrimSpace(string(data)),
+		"\n",
+	) {
+		fields := strings.Fields(line)
+
+		if len(fields) == 0 {
+			continue
+		}
+
+		if len(fields) != 2 {
+			return MemoryEvents{}, fmt.Errorf(
+				"invalid memory event at line %d",
+				lineNumber+1,
+			)
+		}
+
+		value, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			return MemoryEvents{}, fmt.Errorf(
+				"invalid counter value at line %d: %w",
+				lineNumber+1,
+				err,
+			)
+		}
+
+		switch fields[0] {
+		case "low", "high", "max", "oom", "oom_kill", "oom_group_kill":
+			if seen[fields[0]] {
+				return MemoryEvents{}, fmt.Errorf(
+					"duplicate memory event counter %q",
+					fields[0],
+				)
+			}
+
+			seen[fields[0]] = true
+
+			switch fields[0] {
+			case "low":
+				result.Low = value
+			case "high":
+				result.High = value
+			case "max":
+				result.Max = value
+			case "oom":
+				result.OOM = value
+			case "oom_kill":
+				result.OOMKill = value
+			case "oom_group_kill":
+				result.OOMGroupKill = value
+			}
+		}
+	}
+
+	if !seen["oom"] {
+		return MemoryEvents{}, errors.New(
+			"memory.events is missing the oom counter",
+		)
+	}
+
+	if !seen["oom_kill"] {
+		return MemoryEvents{}, errors.New(
+			"memory.events is missing the oom_kill counter",
+		)
+	}
+
+	return result, nil
+}
+
 func wrapCleanupError(err error) error {
 	if err == nil {
 		return nil
 	}
 
 	return fmt.Errorf("cgroup cleanup after configuration failure: %w", err)
+}
+
+// MemoryEvents contains Linux cgroup v2 memory event counters.
+type MemoryEvents struct {
+	Low          uint64
+	High         uint64
+	Max          uint64
+	OOM          uint64
+	OOMKill      uint64
+	OOMGroupKill uint64
 }
 
 // Cgroup represents one sandbox's resource-control group.
@@ -292,6 +377,39 @@ func (g *Cgroup) IsRemoved() bool {
 	defer g.mu.Unlock()
 
 	return g.removed
+}
+
+// MemoryEvents reads memory controller event counters.
+//
+// The read is synchronized with cgroup removal. Callers must read
+// these counters before destroying the cgroup.
+func (g *Cgroup) MemoryEvents() (MemoryEvents, error) {
+	var result MemoryEvents
+
+	if g == nil {
+		return result, errors.New("cgroup cannot be nil")
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.removed {
+		return result, errors.New("cannot read events from a removed cgroup")
+	}
+
+	path := filepath.Join(g.path, "memory.events")
+
+	data, err := g.fs.ReadFile(path)
+	if err != nil {
+		return result, fmt.Errorf("read memory events: %w", err)
+	}
+
+	result, err = parseMemoryEvents(data)
+	if err != nil {
+		return MemoryEvents{}, fmt.Errorf("parse memory events: %w", err)
+	}
+
+	return result, nil
 }
 
 // Start creates a process directly inside this cgroup.

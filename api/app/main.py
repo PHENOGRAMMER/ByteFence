@@ -27,7 +27,6 @@ async def health_check():
     return {
         "status": "healthy",
         "service": "bytefence-api",
-        "execution_enabled": False,
     }
 
 
@@ -56,11 +55,25 @@ async def readiness_check():
             },
         )
 
+    execution_enabled = supervisor_health.get(
+        "execution_enabled",
+        False,
+    )
+
+    if type(execution_enabled) is not bool:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "SUPERVISOR_PROTOCOL_ERROR",
+                "message": "The supervisor returned an invalid execution status.",
+            },
+        )
+
     return {
         "status": "ready",
         "service": "bytefence-api",
         "supervisor": supervisor_health["status"],
-        "execution_enabled": False,
+        "execution_enabled": execution_enabled,
     }
 
 
@@ -73,7 +86,7 @@ async def readiness_check():
     },
 )
 async def execute_code(request: ExecutionRequest):
-    """Forward a validated execution request to the Go supervisor."""
+    """Execute validated Python code through the Go supervisor."""
 
     payload = {
         "language": request.language,
@@ -86,6 +99,7 @@ async def execute_code(request: ExecutionRequest):
         response = await supervisor_client.request(
             operation="execute",
             payload=payload,
+            request_timeout_seconds=request.timeout_seconds + 15,
         )
 
     except SupervisorUnavailableError:
@@ -107,18 +121,10 @@ async def execute_code(request: ExecutionRequest):
         )
 
     if response["ok"]:
-        # A successful execution response is not expected until
-        # the isolated execution backend has been implemented.
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "code": "UNEXPECTED_SUPERVISOR_RESPONSE",
-                "message": (
-                    "The supervisor reported an execution result "
-                    "while execution is not enabled."
-                ),
-            },
-        )
+        return {
+            "request_id": response["request_id"],
+            "result": response["result"],
+        }
 
     error = response["error"]
 

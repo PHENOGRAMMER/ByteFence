@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/phenogrammer/bytefence/supervisor/internal/orchestrator"
 	"github.com/phenogrammer/bytefence/supervisor/internal/server"
 )
 
@@ -97,7 +98,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	srv, err := server.Listen(*socketPath)
+	executor, err := executionBackendFromEnvironment()
+	if err != nil {
+		fmt.Fprintf(stderr, "Unable to initialize execution backend: %v\n", err)
+		return 1
+	}
+
+	srv, err := server.ListenWithExecutor(*socketPath, executor)
 	if err != nil {
 		fmt.Fprintf(stderr, "Unable to start supervisor: %v\n", err)
 		return 1
@@ -125,6 +132,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	fmt.Fprintln(stdout, "ByteFence Supervisor stopped.")
 	return 0
+}
+
+// executionBackendFromEnvironment initializes the optional execution backend.
+//
+// Execution is disabled by default. Enabling it requires all trusted
+// runtime paths to be configured.
+func executionBackendFromEnvironment() (server.Executor, error) {
+	switch os.Getenv("BYTEFENCE_ENABLE_EXECUTION") {
+	case "":
+		return nil, nil
+
+	case "1":
+		// Explicit execution opt-in.
+
+	default:
+		return nil, errors.New(
+			"BYTEFENCE_ENABLE_EXECUTION must be empty or set to 1",
+		)
+	}
+
+	cfg := orchestrator.Config{
+		CgroupRoot: os.Getenv("BYTEFENCE_CGROUP_ROOT"),
+
+		LowerRootFS: os.Getenv("BYTEFENCE_ROOTFS_LOWER"),
+
+		ExecutionsDir: os.Getenv("BYTEFENCE_ROOTFS_EXECUTIONS"),
+	}
+
+	service, err := orchestrator.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"initialize isolated execution service: %w",
+			err,
+		)
+	}
+
+	return service, nil
 }
 
 func main() {

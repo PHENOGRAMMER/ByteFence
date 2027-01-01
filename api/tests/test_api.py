@@ -20,7 +20,6 @@ def test_health_check():
     assert response.json() == {
         "status": "healthy",
         "service": "bytefence-api",
-        "execution_enabled": False,
     }
 
 
@@ -181,3 +180,86 @@ def test_unexpected_fields_are_rejected():
     )
 
     assert response.status_code == 422
+
+
+def test_execution_returns_successful_supervisor_result(monkeypatch):
+    execution_result = {
+        "stdout": "Hello ByteFence!\n",
+        "stderr": "",
+        "exit_code": 0,
+        "timed_out": False,
+        "cancelled": False,
+        "duration_ms": 236,
+        "stdout_total_bytes": 18,
+        "stderr_total_bytes": 0,
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "oom_killed": True,
+    }
+
+    mock_request = AsyncMock(
+        return_value={
+            "version": 1,
+            "request_id": "test-request-001",
+            "ok": True,
+            "result": execution_result,
+        }
+    )
+
+    monkeypatch.setattr(
+        supervisor_client,
+        "request",
+        mock_request,
+    )
+
+    response = client.post(
+        "/v1/execute",
+        json={
+            "language": "python",
+            "code": 'print("Hello ByteFence!")',
+            "timeout_seconds": 10,
+            "memory_limit_mb": 256,
+        },
+    )
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "request_id": "test-request-001",
+        "result": execution_result,
+    }
+
+    mock_request.assert_awaited_once_with(
+        operation="execute",
+        payload={
+            "language": "python",
+            "code": 'print("Hello ByteFence!")',
+            "timeout_seconds": 10,
+            "memory_limit_mb": 256,
+        },
+        request_timeout_seconds=25,
+    )
+
+
+def test_readiness_reports_execution_enabled(monkeypatch):
+    monkeypatch.setattr(
+        supervisor_client,
+        "health",
+        AsyncMock(
+            return_value={
+                "status": "healthy",
+                "execution_enabled": True,
+            }
+        ),
+    )
+
+    response = client.get("/ready")
+
+    assert response.status_code == 200
+
+    assert response.json() == {
+        "status": "ready",
+        "service": "bytefence-api",
+        "supervisor": "healthy",
+        "execution_enabled": True,
+    }

@@ -82,6 +82,7 @@ type Result struct {
 	ExitCode  int
 	TimedOut  bool
 	Cancelled bool
+	OOMKilled bool
 
 	Duration time.Duration
 }
@@ -157,6 +158,17 @@ func Run(
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
+	// Capture baseline cgroup memory events before starting the workload.
+	memoryEventsBefore, err := group.MemoryEvents()
+	if err != nil {
+		cleanupErr := destroyCgroup(group, cfg)
+
+		return result, errors.Join(
+			fmt.Errorf("read initial execution memory events: %w", err),
+			cleanupErr,
+		)
+	}
+
 	startedAt := time.Now()
 
 	// The cgroup must be cleaned up even if atomic process creation fails.
@@ -225,6 +237,21 @@ func Run(
 
 	if waitReceived && cmd.ProcessState != nil {
 		result.ExitCode = cmd.ProcessState.ExitCode()
+	}
+
+	// Read memory events before destroying the cgroup.
+	// oom_kill and oom_group_kill identify actual OOM termination.
+	memoryEventsAfter, memoryEventsErr := group.MemoryEvents()
+
+	if memoryEventsErr != nil {
+		terminationErr = errors.Join(
+			terminationErr,
+			fmt.Errorf("read final execution memory events: %w", memoryEventsErr),
+		)
+	} else {
+		result.OOMKilled =
+			memoryEventsAfter.OOMKill > memoryEventsBefore.OOMKill ||
+				memoryEventsAfter.OOMGroupKill > memoryEventsBefore.OOMGroupKill
 	}
 
 	// A direct process may exit while descendants remain in the cgroup.

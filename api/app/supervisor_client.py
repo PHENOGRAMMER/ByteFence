@@ -44,8 +44,21 @@ class SupervisorClient:
         self,
         operation: str,
         payload: dict[str, Any] | None = None,
+        request_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Send one framed JSON request and receive one response."""
+
+        if (
+            request_timeout_seconds is not None
+            and request_timeout_seconds <= 0
+        ):
+            raise ValueError("request_timeout_seconds must be positive")
+
+        request_timeout = (
+            self.timeout_seconds
+            if request_timeout_seconds is None
+            else request_timeout_seconds
+        )
 
         if operation not in {"health", "execute"}:
             raise ValueError(f"Unsupported supervisor operation: {operation}")
@@ -87,7 +100,7 @@ class SupervisorClient:
         frame = struct.pack("!I", len(encoded)) + encoded
 
         try:
-            async with asyncio.timeout(self.timeout_seconds):
+            async with asyncio.timeout(request_timeout):
                 reader, writer = await asyncio.open_unix_connection(
                     self.socket_path
                 )

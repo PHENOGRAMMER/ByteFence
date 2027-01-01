@@ -61,6 +61,7 @@ func (f *fakeFS) Mkdir(path string, perm fs.FileMode) error {
 		"cpu.max":          "max 100000",
 		"memory.max":       "max",
 		"memory.swap.max":  "max",
+		"memory.events":    "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n",
 		"memory.oom.group": "0",
 		"pids.max":         "max",
 		"cgroup.procs":     "",
@@ -602,5 +603,121 @@ func TestStartRejectsExistingCgroupFD(t *testing.T) {
 
 	if err == nil {
 		t.Fatal("Expected existing cgroup FD to be rejected")
+	}
+}
+
+func TestCgroupMemoryEvents(t *testing.T) {
+	root := t.TempDir()
+	fake := newFakeFS(root)
+
+	path := filepath.Join(root, "sandbox")
+
+	if err := fake.Mkdir(path, 0755); err != nil {
+		t.Fatalf("create fake cgroup: %v", err)
+	}
+
+	group := &Cgroup{
+		id:   "sandbox",
+		path: path,
+		fs:   fake,
+	}
+
+	fake.mu.Lock()
+	fake.files[filepath.Join(path, "memory.events")] = []byte(
+		"low 1\n" +
+			"high 2\n" +
+			"max 3\n" +
+			"oom 4\n" +
+			"oom_kill 5\n" +
+			"oom_group_kill 6\n",
+	)
+	fake.mu.Unlock()
+
+	events, err := group.MemoryEvents()
+	if err != nil {
+		t.Fatalf("MemoryEvents() error: %v", err)
+	}
+
+	expected := MemoryEvents{
+		Low:          1,
+		High:         2,
+		Max:          3,
+		OOM:          4,
+		OOMKill:      5,
+		OOMGroupKill: 6,
+	}
+
+	if events != expected {
+		t.Fatalf("MemoryEvents() = %+v, want %+v", events, expected)
+	}
+}
+
+func TestParseMemoryEventsRejectsInvalidData(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+	}{
+		{
+			name: "missing oom",
+			data: "oom_kill 0\n",
+		},
+		{
+			name: "missing oom_kill",
+			data: "oom 0\n",
+		},
+		{
+			name: "invalid counter",
+			data: "oom invalid\noom_kill 0\n",
+		},
+		{
+			name: "duplicate counter",
+			data: "oom 1\noom 2\noom_kill 0\n",
+		},
+		{
+			name: "malformed line",
+			data: "oom 0 extra\noom_kill 0\n",
+		},
+		{
+			name: "negative counter",
+			data: "oom -1\noom_kill 0\n",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := parseMemoryEvents([]byte(test.data)); err == nil {
+				t.Fatal("expected invalid memory events to be rejected")
+			}
+		})
+	}
+}
+
+func TestCgroupMemoryEventsRejectsRemovedCgroup(t *testing.T) {
+	root := t.TempDir()
+	fake := newFakeFS(root)
+
+	path := filepath.Join(root, "sandbox")
+
+	if err := fake.Mkdir(path, 0755); err != nil {
+		t.Fatalf("create fake cgroup: %v", err)
+	}
+
+	group := &Cgroup{
+		id:      "sandbox",
+		path:    path,
+		fs:      fake,
+		removed: true,
+	}
+
+	if _, err := group.MemoryEvents(); err == nil {
+		t.Fatal("expected removed cgroup to reject memory event reads")
+	}
+}
+
+func TestCgroupMemoryEventsRejectsNilCgroup(t *testing.T) {
+	var group *Cgroup
+
+	if _, err := group.MemoryEvents(); err == nil {
+		t.Fatal("expected nil cgroup to be rejected")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +148,64 @@ raise SystemExit(7)
 
 		assertCgroupRemoved(t, groupPath)
 	})
+
+	t.Run("memory limit detects OOM kill", func(t *testing.T) {
+		group := newRunnerIntegrationCgroupWithMemory(
+			t,
+			manager,
+			root,
+			64*1024*1024,
+		)
+		groupPath := filepath.Join(root, group.ID())
+
+		cfg := DefaultConfig()
+		cfg.Timeout = 5 * time.Second
+		cfg.CleanupTimeout = 5 * time.Second
+
+		allocationScript := `
+import sys
+
+print("OOM_TEST_STARTED", flush=True)
+
+data = bytearray(128 * 1024 * 1024)
+
+for offset in range(0, len(data), 4096):
+    data[offset] = 1
+
+print("OOM_TEST_COMPLETED", flush=True)
+`
+
+		cmd := exec.Command(
+			"/usr/bin/python3.14",
+			"-c",
+			allocationScript,
+		)
+
+		result, err := Run(context.Background(), group, cmd, cfg)
+		if err != nil {
+			t.Fatalf("Run(): %v", err)
+		}
+
+		if !result.OOMKilled {
+			t.Fatal("expected cgroup memory events to report an OOM kill")
+		}
+
+		if result.TimedOut || result.Cancelled {
+			t.Fatal("execution should be classified as an OOM kill")
+		}
+
+		output := string(result.Stdout.Data)
+
+		if !strings.Contains(output, "OOM_TEST_STARTED") {
+			t.Fatalf("OOM test did not start; stdout: %q", output)
+		}
+
+		if strings.Contains(output, "OOM_TEST_COMPLETED") {
+			t.Fatalf("allocation unexpectedly completed; stdout: %q", output)
+		}
+
+		assertCgroupRemoved(t, groupPath)
+	})
 }
 
 func newRunnerIntegrationCgroup(
@@ -156,10 +215,26 @@ func newRunnerIntegrationCgroup(
 ) *cgroups.Cgroup {
 	t.Helper()
 
+	return newRunnerIntegrationCgroupWithMemory(
+		t,
+		manager,
+		root,
+		256*1024*1024,
+	)
+}
+
+func newRunnerIntegrationCgroupWithMemory(
+	t *testing.T,
+	manager *cgroups.Manager,
+	root string,
+	memoryBytes int64,
+) *cgroups.Cgroup {
+	t.Helper()
+
 	group, err := manager.Create(cgroups.Limits{
 		CPUQuotaMicros:  100000,
 		CPUPeriodMicros: 100000,
-		MemoryBytes:     256 * 1024 * 1024,
+		MemoryBytes:     memoryBytes,
 		MemorySwapBytes: 0,
 		PidsMax:         64,
 	})
