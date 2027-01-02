@@ -12,14 +12,21 @@ import (
 )
 
 const (
-	minRuntimeMountSize = 4 * 1024
-	maxRuntimeMountSize = 1 << 30
+	minRuntimeMountSize   = 4 * 1024
+	maxRuntimeMountSize   = 1 << 30
+	minRuntimeMountInodes = 16
+	maxRuntimeMountInodes = 1 << 20
 
-	defaultDevSize    = 8 << 20
-	defaultTmpSize    = 32 << 20
-	defaultWorkSize   = 64 << 20
-	defaultRunSize    = 16 << 20
-	defaultDevShmSize = 16 << 20
+	defaultDevSize      = 8 << 20
+	defaultTmpSize      = 32 << 20
+	defaultWorkSize     = 64 << 20
+	defaultRunSize      = 16 << 20
+	defaultDevShmSize   = 16 << 20
+	defaultDevInodes    = 256
+	defaultTmpInodes    = 4096
+	defaultWorkInodes   = 8192
+	defaultRunInodes    = 1024
+	defaultDevShmInodes = 1024
 
 	defaultWorkUID = 65534
 	defaultWorkGID = 65534
@@ -45,6 +52,11 @@ type RuntimeMountConfig struct {
 	WorkSizeBytes   uint64
 	RunSizeBytes    uint64
 	DevShmSizeBytes uint64
+	DevInodes       uint64
+	TmpInodes       uint64
+	WorkInodes      uint64
+	RunInodes       uint64
+	DevShmInodes    uint64
 
 	WorkUID uint32
 	WorkGID uint32
@@ -58,6 +70,11 @@ func DefaultRuntimeMountConfig() RuntimeMountConfig {
 		WorkSizeBytes:   defaultWorkSize,
 		RunSizeBytes:    defaultRunSize,
 		DevShmSizeBytes: defaultDevShmSize,
+		DevInodes:       defaultDevInodes,
+		TmpInodes:       defaultTmpInodes,
+		WorkInodes:      defaultWorkInodes,
+		RunInodes:       defaultRunInodes,
+		DevShmInodes:    defaultDevShmInodes,
 
 		WorkUID: defaultWorkUID,
 		WorkGID: defaultWorkGID,
@@ -90,6 +107,35 @@ func (c RuntimeMountConfig) validate() error {
 				"%s tmpfs size exceeds the %d-byte limit",
 				size.name,
 				maxRuntimeMountSize,
+			)
+		}
+	}
+
+	inodeLimits := []struct {
+		name  string
+		value uint64
+	}{
+		{"dev", c.DevInodes},
+		{"tmp", c.TmpInodes},
+		{"work", c.WorkInodes},
+		{"run", c.RunInodes},
+		{"dev/shm", c.DevShmInodes},
+	}
+
+	for _, limit := range inodeLimits {
+		if limit.value < minRuntimeMountInodes {
+			return fmt.Errorf(
+				"%s tmpfs inode limit must be at least %d",
+				limit.name,
+				minRuntimeMountInodes,
+			)
+		}
+
+		if limit.value > maxRuntimeMountInodes {
+			return fmt.Errorf(
+				"%s tmpfs inode limit exceeds the %d limit",
+				limit.name,
+				maxRuntimeMountInodes,
 			)
 		}
 	}
@@ -185,6 +231,7 @@ func (e *Execution) MountRuntime(cfg RuntimeMountConfig) error {
 	if err := e.mountTmpfsLocked(
 		devPath,
 		cfg.DevSizeBytes,
+		cfg.DevInodes,
 		0755,
 		syscall.MS_NOSUID|syscall.MS_NOEXEC,
 	); err != nil {
@@ -251,6 +298,7 @@ func (e *Execution) MountRuntime(cfg RuntimeMountConfig) error {
 	if err := e.mountTmpfsLocked(
 		tmpPath,
 		cfg.TmpSizeBytes,
+		cfg.TmpInodes,
 		01777,
 		tmpFlags,
 	); err != nil {
@@ -260,6 +308,7 @@ func (e *Execution) MountRuntime(cfg RuntimeMountConfig) error {
 	if err := e.mountTmpfsLocked(
 		workPath,
 		cfg.WorkSizeBytes,
+		cfg.WorkInodes,
 		0700,
 		tmpFlags,
 	); err != nil {
@@ -278,6 +327,7 @@ func (e *Execution) MountRuntime(cfg RuntimeMountConfig) error {
 	if err := e.mountTmpfsLocked(
 		runPath,
 		cfg.RunSizeBytes,
+		cfg.RunInodes,
 		0755,
 		tmpFlags,
 	); err != nil {
@@ -297,6 +347,7 @@ func (e *Execution) MountRuntime(cfg RuntimeMountConfig) error {
 	if err := e.mountTmpfsLocked(
 		shmPath,
 		cfg.DevShmSizeBytes,
+		cfg.DevShmInodes,
 		01777,
 		tmpFlags,
 	); err != nil {
@@ -328,12 +379,14 @@ func (e *Execution) UnmountRuntime() error {
 func (e *Execution) mountTmpfsLocked(
 	target string,
 	size uint64,
+	inodes uint64,
 	mode uint32,
 	flags uintptr,
 ) error {
 	options := fmt.Sprintf(
-		"size=%d,mode=%04o",
+		"size=%d,nr_inodes=%d,mode=%04o",
 		size,
+		inodes,
 		mode,
 	)
 

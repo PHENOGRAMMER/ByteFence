@@ -76,7 +76,7 @@ func TestRuntimeMountsIntegration(t *testing.T) {
 
 	helper := exec.CommandContext(ctx, unsharePath,
 		"--user", "--map-auto", "--map-root-user", "--mount", "--pid", "--fork",
-		"--propagation", "private", os.Args[0], "-test.run=^TestRuntimeMountsIntegrationHelper$",
+		"--propagation", "private", os.Args[0], "-test.run=^TestRuntimeMountsIntegrationHelper$", "-test.v",
 	)
 	helper.Env = append(os.Environ(),
 		runtimeMountIntegrationHelper+"=1",
@@ -180,7 +180,12 @@ func TestRuntimeMountsIntegrationHelper(t *testing.T) {
 	if err := execution.Mount(); err != nil {
 		t.Fatalf("OverlayFS Mount(): %v", err)
 	}
-	if err := execution.MountRuntime(DefaultRuntimeMountConfig()); err != nil {
+	runtimeConfig := DefaultRuntimeMountConfig()
+	runtimeConfig.WorkSizeBytes = 64 * 1024
+	runtimeConfig.WorkInodes = 128
+	runtimeConfig.TmpSizeBytes = 1 * 1024 * 1024
+	runtimeConfig.TmpInodes = 32
+	if err := execution.MountRuntime(runtimeConfig); err != nil {
 		t.Fatalf("MountRuntime(): %v", err)
 	}
 	if err := execution.PivotRoot(); err != nil {
@@ -325,12 +330,50 @@ func TestRuntimeMountsIntegrationHelper(t *testing.T) {
 
 	pythonScript := `
 import os
+import errno
 import stat
 assert os.getuid() == 65534, os.getuid()
 assert os.getgid() == 65534, os.getgid()
 assert os.getgroups() == [], os.getgroups()
 with open("/work/bytefence-work-test", "w") as f: f.write("work-ok")
 with open("/tmp/bytefence-tmp-test", "w") as f: f.write("tmp-ok")
+
+# Verify the /work byte ceiling is enforced by tmpfs.
+byte_path = "/work/bytefence-byte-limit-probe"
+fd = os.open(byte_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+byte_limit_hit = False
+try:
+    while True:
+        os.write(fd, b"x" * 4096)
+except OSError as exc:
+    assert exc.errno == errno.ENOSPC, (exc.errno, str(exc))
+    byte_limit_hit = True
+finally:
+    os.close(fd)
+assert byte_limit_hit, 'tmpfs byte limit was not enforced'
+print("BYTEFENCE_TMPFS_BYTE_LIMIT_OK")
+
+# Verify the /tmp inode ceiling is enforced independently.
+inode_limit_hit = False
+created_files = 0
+for index in range(256):
+    inode_path = f"/tmp/bytefence-inode-{index}"
+    try:
+        inode_fd = os.open(
+            inode_path,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o600,
+        )
+    except OSError as exc:
+        assert exc.errno == errno.ENOSPC, (exc.errno, str(exc))
+        inode_limit_hit = True
+        break
+    else:
+        os.close(inode_fd)
+        created_files += 1
+assert created_files > 0, 'inode test could not create any files'
+assert inode_limit_hit, 'tmpfs inode limit was not enforced'
+print("BYTEFENCE_TMPFS_INODE_LIMIT_OK")
 with open("/dev/shm/bytefence-shm-test", "w") as f: f.write("shm-ok")
 with open("/dev/null", "wb") as f: f.write(b"discard")
 with open("/dev/zero", "rb") as f: assert f.read(16) == bytes(16)

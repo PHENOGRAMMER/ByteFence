@@ -16,6 +16,29 @@ func TestDefaultRuntimeMountConfig(t *testing.T) {
 		t.Fatalf("default runtime config is invalid: %v", err)
 	}
 
+	expectedInodes := []struct {
+		name string
+		got  uint64
+		want uint64
+	}{
+		{"dev", cfg.DevInodes, defaultDevInodes},
+		{"tmp", cfg.TmpInodes, defaultTmpInodes},
+		{"work", cfg.WorkInodes, defaultWorkInodes},
+		{"run", cfg.RunInodes, defaultRunInodes},
+		{"dev/shm", cfg.DevShmInodes, defaultDevShmInodes},
+	}
+
+	for _, limit := range expectedInodes {
+		if limit.got != limit.want {
+			t.Errorf(
+				"%s inode limit = %d, want %d",
+				limit.name,
+				limit.got,
+				limit.want,
+			)
+		}
+	}
+
 	if cfg.WorkUID != 65534 {
 		t.Fatalf("WorkUID = %d, want 65534", cfg.WorkUID)
 	}
@@ -39,6 +62,11 @@ func TestRuntimeMountConfigRejectsInvalidValues(t *testing.T) {
 		{name: "unmapped work UID", mutate: func(c *RuntimeMountConfig) { c.WorkUID = 65536 }},
 		{name: "root work GID", mutate: func(c *RuntimeMountConfig) { c.WorkGID = 0 }},
 		{name: "unmapped work GID", mutate: func(c *RuntimeMountConfig) { c.WorkGID = 65536 }},
+		{name: "zero dev inode limit", mutate: func(c *RuntimeMountConfig) { c.DevInodes = 0 }},
+		{name: "undersized tmp inode limit", mutate: func(c *RuntimeMountConfig) { c.TmpInodes = minRuntimeMountInodes - 1 }},
+		{name: "oversized work inode limit", mutate: func(c *RuntimeMountConfig) { c.WorkInodes = maxRuntimeMountInodes + 1 }},
+		{name: "zero run inode limit", mutate: func(c *RuntimeMountConfig) { c.RunInodes = 0 }},
+		{name: "oversized dev shm inode limit", mutate: func(c *RuntimeMountConfig) { c.DevShmInodes = maxRuntimeMountInodes + 1 }},
 	}
 
 	for _, test := range tests {
